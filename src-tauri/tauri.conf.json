@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "影匠",
+  "version": "0.1.0",
+  "identifier": "com.maokk.yingjiang",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "影匠",
+        "width": 1200,
+        "height": 800,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "assetProtocol": { "enable": true }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "resources": {
+      "binaries/ffmpeg_bin": "ffmpeg_bin"
+    }
+  }
+}

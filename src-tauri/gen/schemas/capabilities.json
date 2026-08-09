@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"主窗口默认权限。改动前务必读下面两条踩坑记录（2026-08-09 花了一整天定位）。","local":true,"windows":["*"],"permissions":["core:default","core:window:allow-destroy"]}}

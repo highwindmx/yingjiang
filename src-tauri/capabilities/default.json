@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "default",
+  "description": "主窗口默认权限。改动前务必读下面两条踩坑记录（2026-08-09 花了一整天定位）。",
+  "windows": ["*"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-destroy"
+  ],
+  "_notes": {
+    "1_windows字段不可省略": "tauri 的 ipc/authority.rs resolve_access() 过滤条件是 `cmd.webviews.any(..) || cmd.windows.any(..)`，两者都是空 Vec 时 .any() 均返回 false → 整个 capability 对任何窗口都不生效。症状极具迷惑性：自定义命令（generate_handler! 注册的）不走 ACL 所以 invoke 全正常，但 listen() 实为 plugin:event|listen 核心命令会被拒（错误只进 console），后端 listener 表为空 → 所有 Rust→前端事件（进度/日志/拖放/心跳）静默 no-op 且 emit 照样返回 Ok。",
+    "2_必须显式放行destroy": "core:window:default 是纯只读集合（全是 allow-is-* / allow-get-* 查询类），不含 allow-destroy。而 tauri 的 manager/window.rs:170 在 has_js_listener(\"tauri://close-requested\") 为 true 时会【无条件】api.prevent_close()，把关窗决定权完全交给前端；前端 @tauri-apps/api 的 onCloseRequested 在 handler 未 preventDefault 时会 await this.destroy() 兜底。若 destroy 没被 ACL 放行，这一步静默 reject → 点标题栏 X 毫无反应，只能杀进程。",
+    "3_core:default已含event与window": "core:default = 所有 core 插件的 :default（app/event/image/menu/path/resources/tray/webview/window），所以无需再单列 core:event:default。dialog 插件在本项目只由 Rust 侧 app.dialog() 调用，不经 ACL，故不需要 dialog:default。"
+  }
+}

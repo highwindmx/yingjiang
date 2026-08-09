@@ -1,0 +1,26 @@
+node_modules
+dist
+src-tauri/target
+src-tauri/binaries
+scripts/_*.mp4
+*.log
+
+# 构建/排障产生的临时目录（可安全删除）
+dist_old_bak/
+_dist_orphans_bak/
+_qa_removed/
+__repro_assets/
+tsconfig.qa.json
+
+# 验证脚本产生的媒体样本，不入库
+scripts/*.mp4
+scripts/*.png
+scripts/*.gif
+scripts/*.srt
+scripts/_verify_i/
+
+# agent 工作记忆目录，不入库
+.workbuddy/
+# 拖放诊断残留（.workbuntu 为诊断副产物，非 agent 记忆）
+.workbuntu/
+QA_REPORT.md

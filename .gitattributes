@@ -1,0 +1,2 @@
+# 文本文件统一按 LF 入库，消除 Windows 下的 CRLF 警告并保证跨平台一致
+* text=auto eol=lf
