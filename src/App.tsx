@@ -87,6 +87,8 @@ export default function App() {
   const futureRef = useRef<{ nodes: Node[]; edges: RFEdge[] }[]>([]);
   const draggingRef = useRef(false);
   const MAX_HISTORY = 100;
+  /** 复制粘贴剪贴板：选中节点的深拷贝 + 选中节点间的边（带原始 id，粘贴时重新映射） */
+  const clipboard = useRef<{ nodes: Node[]; edges: RFEdge[] } | null>(null);
 
   const cloneSnapshot = () => ({
     nodes: nodesRef.current.map((n) => ({ ...n, data: { ...(n.data as OpNodeData), params: { ...(n.data as OpNodeData).params } } })),
@@ -208,6 +210,60 @@ export default function App() {
     }
   }, [flash]);
 
+  // ── 复制 / 粘贴 / 复制选中（Ctrl+C / Ctrl+V / Ctrl+D）────────────────
+  const copySelection = useCallback(() => {
+    const sel = nodesRef.current.filter((n) => n.selected);
+    if (!sel.length) return;
+    const ids = new Set(sel.map((n) => n.id));
+    const selEdges = edgesRef.current.filter((e) => ids.has(e.source) && ids.has(e.target));
+    clipboard.current = {
+      nodes: sel.map((n) => ({
+        ...n,
+        data: { ...(n.data as OpNodeData), params: { ...(n.data as OpNodeData).params } },
+      })),
+      edges: selEdges.map((e) => ({ ...e })),
+    };
+    flash(`已复制 ${sel.length} 个节点`);
+  }, [flash]);
+
+  const pasteSelection = useCallback(() => {
+    const clip = clipboard.current;
+    if (!clip || !clip.nodes.length) return;
+    takeSnapshot();
+    const offset = 48;
+    const idMap = new Map<string, string>();
+    clip.nodes.forEach((n) => idMap.set(n.id, `n_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`));
+    const newNodes: Node[] = clip.nodes.map((n) => {
+      const nn = {
+        ...n,
+        data: { ...(n.data as OpNodeData), params: { ...(n.data as OpNodeData).params } },
+      } as Node;
+      nn.id = idMap.get(n.id)!;
+      nn.position = { x: n.position.x + offset, y: n.position.y + offset };
+      nn.selected = true;
+      return nn;
+    });
+    const newEdges: RFEdge[] = clip.edges.map((e) => ({
+      ...e,
+      id: `e_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
+      source: idMap.get(e.source)!,
+      target: idMap.get(e.target)!,
+      selected: false,
+    }));
+    setNodes((nds) => [...nds.map((n) => ({ ...n, selected: false })), ...newNodes]);
+    setEdges((eds) => [...eds, ...newEdges]);
+    flash(`已粘贴 ${newNodes.length} 个节点`);
+  }, [takeSnapshot, setNodes, setEdges, flash]);
+
+  const duplicateSelection = useCallback(() => {
+    copySelection();
+    pasteSelection();
+  }, [copySelection, pasteSelection]);
+
+  const fitView = useCallback(() => {
+    rfRef.current?.fitView({ padding: 0.2, duration: 200 });
+  }, []);
+
   // Ctrl/Cmd+A：全选节点图（不再触发浏览器整页全选）。焦点在输入框时放行，保留文本选中。
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -223,30 +279,49 @@ export default function App() {
     return () => window.removeEventListener("keydown", h);
   }, [setNodes, setEdges]);
 
-  // Ctrl+S 存画布；Ctrl+Z 撤销 / Ctrl+Y（或 Ctrl+Shift+Z）恢复节点编辑
+  // 快捷键：Ctrl+S 存画布；Ctrl+Z/Y 撤销恢复；Ctrl+C/V 复制粘贴；Ctrl+D 复制选中；Ctrl+0 或 F 适配视图
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
       const t = e.target as HTMLElement | null;
       const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+      // 无修饰键：F = 适配视图（输入框内放行，保留原生行为）
+      if (!(e.ctrlKey || e.metaKey)) {
+        if (e.key.toLowerCase() === "f" && !typing) {
+          e.preventDefault();
+          fitView();
+        }
+        return;
+      }
       const k = e.key.toLowerCase();
       if (k === "s") {
         e.preventDefault();
         saveCanvas();
         return;
       }
-      if (typing) return;
+      if (typing) return; // 输入框内放行原生文本复制/粘贴等
       if (k === "z" && !e.shiftKey) {
         e.preventDefault();
         undo();
       } else if (k === "y" || (k === "z" && e.shiftKey)) {
         e.preventDefault();
         redo();
+      } else if (k === "c") {
+        e.preventDefault();
+        copySelection();
+      } else if (k === "v") {
+        e.preventDefault();
+        pasteSelection();
+      } else if (k === "d") {
+        e.preventDefault();
+        duplicateSelection();
+      } else if (k === "0") {
+        e.preventDefault();
+        fitView();
       }
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [saveCanvas, undo, redo]);
+  }, [saveCanvas, undo, redo, copySelection, pasteSelection, duplicateSelection, fitView]);
 
   // 自定义 ffmpeg 目录：浏览并写入设置，随后重检可用性
   const pickFfmpegDir = () => {
