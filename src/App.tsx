@@ -12,6 +12,8 @@ import {
   type Node,
   type IsValidConnection,
   type ReactFlowInstance,
+  type NodeChange,
+  type EdgeChange,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { FlowNode } from "./components/FlowNode.tsx";
@@ -76,6 +78,73 @@ export default function App() {
   const init = useMemo(initialGraph, []);
   const [nodes, setNodes, onNodesChange] = useNodesState(init.nodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(init.edges);
+  // ── 撤销/重做历史（节点编辑）───────────────────────────────────────────
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const edgesRef = useRef(edges);
+  edgesRef.current = edges;
+  const pastRef = useRef<{ nodes: Node[]; edges: RFEdge[] }[]>([]);
+  const futureRef = useRef<{ nodes: Node[]; edges: RFEdge[] }[]>([]);
+  const draggingRef = useRef(false);
+  const MAX_HISTORY = 100;
+
+  const cloneSnapshot = () => ({
+    nodes: nodesRef.current.map((n) => ({ ...n, data: { ...(n.data as OpNodeData), params: { ...(n.data as OpNodeData).params } } })),
+    edges: edgesRef.current.map((e) => ({ ...e })),
+  });
+  const takeSnapshot = useCallback(() => {
+    pastRef.current.push(cloneSnapshot());
+    if (pastRef.current.length > MAX_HISTORY) pastRef.current.shift();
+    futureRef.current = [];
+  }, []);
+  const undo = useCallback(() => {
+    const prev = pastRef.current.pop();
+    if (!prev) return;
+    futureRef.current.push(cloneSnapshot());
+    setNodes(prev.nodes);
+    setEdges(prev.edges);
+    setSelectedId(null);
+  }, [setNodes, setEdges]);
+  const redo = useCallback(() => {
+    const next = futureRef.current.pop();
+    if (!next) return;
+    pastRef.current.push(cloneSnapshot());
+    setNodes(next.nodes);
+    setEdges(next.edges);
+    setSelectedId(null);
+  }, [setNodes, setEdges]);
+
+  // 包裹 React Flow 原生变更：仅在「有意义的编辑」发生时打快照（拖拽起点 / 增删 / 连线），
+  // 跳过纯选择(select)与尺寸(dimension)变化，避免污染历史。
+  const onNodesChangeWrapped = useCallback(
+    (changes: NodeChange[]) => {
+      let snap = false;
+      for (const c of changes) {
+        if (c.type === "position") {
+          if (c.dragging === true && !draggingRef.current) {
+            draggingRef.current = true;
+            snap = true;
+          } else if (c.dragging === false) {
+            draggingRef.current = false;
+          }
+        } else if (c.type === "remove" || c.type === "add" || c.type === "replace") {
+          snap = true;
+        }
+      }
+      if (snap) takeSnapshot();
+      onNodesChange(changes);
+    },
+    [onNodesChange, takeSnapshot]
+  );
+  const onEdgesChangeWrapped = useCallback(
+    (changes: EdgeChange[]) => {
+      const snap = changes.some((c) => c.type === "remove" || c.type === "add" || c.type === "replace");
+      if (snap) takeSnapshot();
+      onEdgesChange(changes);
+    },
+    [onEdgesChange, takeSnapshot]
+  );
+
   const [selectedId, setSelectedId] = useState<string | null>(null);
   /** 命令预览弹窗：由属性栏「查看完整链路命令」按钮触发，展示选中节点所在链路的完整 ffmpeg 命令 */
   const [cmdModal, setCmdModal] = useState<{ title: string; text: string } | null>(null);
@@ -120,6 +189,25 @@ export default function App() {
     };
   }, []);
 
+  const flash = useCallback((m: string) => {
+    setToast(m);
+    window.setTimeout(() => setToast((cur) => (cur === m ? "" : cur)), 3200);
+  }, []);
+
+  // Ctrl+S：把当前画布另存为 .yjgraph（原生保存对话框）
+  const saveCanvas = useCallback(async () => {
+    try {
+      const g = toGraph(nodesRef.current, edgesRef.current);
+      const path = await invoke<string | null>("save_graph_file", {
+        content: JSON.stringify(g, null, 2),
+        defaultName: "未命名.yjgraph",
+      });
+      if (path) flash(`已保存画布到 ${path}`);
+    } catch (e) {
+      flash(`保存失败：${String(e)}`);
+    }
+  }, [flash]);
+
   // Ctrl/Cmd+A：全选节点图（不再触发浏览器整页全选）。焦点在输入框时放行，保留文本选中。
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -134,6 +222,31 @@ export default function App() {
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [setNodes, setEdges]);
+
+  // Ctrl+S 存画布；Ctrl+Z 撤销 / Ctrl+Y（或 Ctrl+Shift+Z）恢复节点编辑
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const t = e.target as HTMLElement | null;
+      const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+      const k = e.key.toLowerCase();
+      if (k === "s") {
+        e.preventDefault();
+        saveCanvas();
+        return;
+      }
+      if (typing) return;
+      if (k === "z" && !e.shiftKey) {
+        e.preventDefault();
+        undo();
+      } else if (k === "y" || (k === "z" && e.shiftKey)) {
+        e.preventDefault();
+        redo();
+      }
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [saveCanvas, undo, redo]);
 
   // 自定义 ffmpeg 目录：浏览并写入设置，随后重检可用性
   const pickFfmpegDir = () => {
@@ -168,12 +281,13 @@ export default function App() {
   /** 已经发车但状态还没回写的项，防止调度器在同一个 tick 里重复启动 */
   const inflight = useRef<Set<string>>(new Set());
 
-  const flash = useCallback((m: string) => {
-    setToast(m);
-    window.setTimeout(() => setToast((cur) => (cur === m ? "" : cur)), 3200);
-  }, []);
-
-  const onConnect = useCallback((c: Connection) => setEdges((eds) => addEdge(c, eds)), [setEdges]);
+  const onConnect = useCallback(
+    (c: Connection) => {
+      takeSnapshot();
+      setEdges((eds) => addEdge(c, eds));
+    },
+    [setEdges, takeSnapshot]
+  );
 
   // 端口只剩 media 一种类型，校验只需管：不自连、不重复、单入口不能接多条
   const isValidConnection = useCallback<IsValidConnection>(
@@ -208,15 +322,17 @@ export default function App() {
 
   const addAtCenter = useCallback(
     (type: string) => {
+      takeSnapshot();
       setNodes((nds) => [...nds, makeNode(type, { x: 180 + nds.length * 24, y: 80 + nds.length * 24 })]);
     },
-    [setNodes]
+    [setNodes, takeSnapshot]
   );
 
   // ── 预设 / 图的导入导出（UI 都收在 PresetPanel 里）─────────────────────
   const applyGraph = useCallback(
     (graph: Graph, label: string, mode: "replace" | "add" = "replace") => {
       const doApply = () => {
+        takeSnapshot();
         const { nodes: ns, edges: es } = fromGraph(graph);
         if (mode === "add") {
           // 追加模式：新 id + 偏移避免与现有节点/连线重叠
@@ -254,17 +370,18 @@ export default function App() {
       }
       doApply();
     },
-    [nodes.length, setNodes, setEdges, flash]
+    [nodes.length, setNodes, setEdges, flash, takeSnapshot]
   );
 
   // ── 参数编辑 ──────────────────────────────────────────────────────────
   const setNodeParam = useCallback(
     (nodeId: string, key: string, value: unknown) => {
+      takeSnapshot();
       setNodes((nds) =>
         nds.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, params: { ...(n.data as OpNodeData).params, [key]: value } } } : n))
       );
     },
-    [setNodes]
+    [setNodes, takeSnapshot]
   );
   const updateParam = useCallback(
     (key: string, value: unknown) => {
@@ -275,37 +392,24 @@ export default function App() {
 
   const addSourceWithPath = useCallback(
     (path: string, pos?: { x: number; y: number }) => {
+      takeSnapshot();
       setNodes((nds) => {
         const node = makeNode("source.file", pos ?? { x: 60 + nds.length * 10, y: 60 + nds.length * 10 });
         node.data = { ...node.data, params: { ...(node.data as OpNodeData).params, path } };
         return [...nds, node];
       });
     },
-    [setNodes]
+    [setNodes, takeSnapshot]
   );
-
-  /** 拖放兜底：走原生文件对话框选文件（拿得到真实绝对路径），落在视口中心 */
-  const addFilesViaDialog = useCallback(async () => {
-    try {
-      const fs = await invoke<string[] | null>("pick_files");
-      if (!fs?.length) return;
-      const c = rfRef.current
-        ? rfRef.current.screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
-        : { x: 80, y: 80 };
-      fs.forEach((p, i) => addSourceWithPath(p, { x: c.x + i * 28, y: c.y + i * 28 }));
-      flash(`已添加 ${fs.length} 个文件输入节点`);
-    } catch (e) {
-      flash(`选择文件失败：${String(e)}`);
-    }
-  }, [addSourceWithPath, flash]);
 
   const deleteNode = useCallback(
     (id: string) => {
+      takeSnapshot();
       setNodes((nds) => nds.filter((n) => n.id !== id));
       setEdges((eds) => eds.filter((e) => e.source !== id && e.target !== id));
       setSelectedId((cur) => (cur === id ? null : cur));
     },
-    [setNodes, setEdges]
+    [setNodes, setEdges, takeSnapshot]
   );
   const nodeActions = useMemo(() => ({ onDelete: deleteNode }), [deleteNode]);
 
@@ -314,6 +418,7 @@ export default function App() {
     (type: string) => {
       const gone = new Set(nodes.filter((n) => (n.data as OpNodeData).nodeType === type).map((n) => n.id));
       if (!gone.size) return;
+      takeSnapshot();
       setNodes((nds) => nds.filter((n) => !gone.has(n.id)));
       setEdges((eds) => eds.filter((e) => !gone.has(e.source) && !gone.has(e.target)));
       setSelectedId((cur) => (cur && gone.has(cur) ? null : cur));
@@ -345,9 +450,7 @@ export default function App() {
   }, []);
 
   // ── 拖放文件到画布：自动建节点（原生 tauri://drag-*，前后端 2.11.1 已对齐）──
-  // 落点判定要读最新画布 → 走 ref，监听只在挂载时注册一次（依赖 []）。
-  const nodesRef = useRef(nodes);
-  nodesRef.current = nodes;
+  // 落点判定要读最新画布 → 走 ref（nodesRef 已在上方声明），监听只在挂载时注册一次（依赖 []）。
   const dropHandlersRef = useRef({ setNodeParam, addSourceWithPath, flash });
   dropHandlersRef.current = { setNodeParam, addSourceWithPath, flash };
 
@@ -894,12 +997,9 @@ export default function App() {
                 {toast}
               </span>
             )}
-            <button onClick={addFilesViaDialog} style={{ ...tbBtn, marginLeft: "auto" }} title="拖放不好使时，用这里选文件，效果完全一样">
-              ＋ 添加文件
-            </button>
             <button
               onClick={addToQueue}
-              style={{ ...tbBtn, background: "#7c3aed", color: "#fff", borderColor: "#7c3aed" }}
+              style={{ ...tbBtn, marginLeft: "auto", background: "#7c3aed", color: "#fff", borderColor: "#7c3aed" }}
             >
               加入队列
             </button>
@@ -912,6 +1012,7 @@ export default function App() {
             <button
               onClick={() => {
                 if (nodes.length && !window.confirm(`确定清空画布上的 ${nodes.length} 个节点吗？`)) return;
+                takeSnapshot();
                 setNodes([]);
                 setEdges([]);
                 setSelectedId(null);
@@ -934,6 +1035,7 @@ export default function App() {
               const pos = rfRef.current
                 ? rfRef.current.screenToFlowPosition({ x: event.clientX, y: event.clientY })
                 : { x: event.clientX, y: event.clientY };
+              takeSnapshot();
               setNodes((nds) => [...nds, makeNode(type, pos)]);
             }}
             onDragOver={(event) => {
@@ -948,8 +1050,8 @@ export default function App() {
             <ReactFlow
               nodes={nodes}
               edges={edges}
-              onNodesChange={onNodesChange}
-              onEdgesChange={onEdgesChange}
+              onNodesChange={onNodesChangeWrapped}
+              onEdgesChange={onEdgesChangeWrapped}
               onConnect={onConnect}
               isValidConnection={isValidConnection}
               nodeTypes={nodeTypes}
