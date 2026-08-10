@@ -37,6 +37,8 @@ const nodeTypes = { op: FlowNode };
 type FfmpegStatus = { available: boolean; version: string };
 /** 程序根目录下的 ffmpeg_bin（resource_dir()/ffmpeg_bin）及其内是否已就位 ffmpeg.exe */
 type FfmpegRoot = { path: string; exists: boolean };
+/** 用户设置：自定义 ffmpeg 目录（null = 走默认查找） */
+type AppSettings = { ffmpeg_dir: string | null };
 
 /** 硬件编码器要插进「视频编码」列表，先把出厂选项存一份基线，避免重复注入。
  *  legacy「编码与输出」和拆分式「编码设置」两个节点都有 vcodec / hwaccel，需要同样注入。 */
@@ -101,6 +103,7 @@ export default function App() {
   const [ffmpeg, setFfmpeg] = useState<FfmpegStatus | null>(null);
   const [ffmpegRoot, setFfmpegRoot] = useState<FfmpegRoot | null>(null);
   const [ffmpegOpen, setFfmpegOpen] = useState(false);
+  const [ffmpegCustom, setFfmpegCustom] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
     invoke<FfmpegStatus>("check_ffmpeg")
@@ -109,10 +112,51 @@ export default function App() {
     invoke<FfmpegRoot>("ffmpeg_root_bin_dir")
       .then((p) => alive && setFfmpegRoot(p))
       .catch(() => alive && setFfmpegRoot(null));
+    invoke<AppSettings>("get_settings")
+      .then((s) => alive && setFfmpegCustom(s.ffmpeg_dir))
+      .catch(() => {});
     return () => {
       alive = false;
     };
   }, []);
+
+  // Ctrl/Cmd+A：全选节点图（不再触发浏览器整页全选）。焦点在输入框时放行，保留文本选中。
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        const t = e.target as HTMLElement | null;
+        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+        e.preventDefault();
+        setNodes((nds) => nds.map((n) => ({ ...n, selected: true })));
+        setEdges((eds) => eds.map((e2) => ({ ...e2, selected: true })));
+      }
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [setNodes, setEdges]);
+
+  // 自定义 ffmpeg 目录：浏览并写入设置，随后重检可用性
+  const pickFfmpegDir = () => {
+    invoke<string | null>("pick_folder")
+      .then((p) => {
+        if (!p) return;
+        invoke("set_ffmpeg_dir", { path: p })
+          .then(() => {
+            setFfmpegCustom(p);
+            invoke<FfmpegStatus>("check_ffmpeg").then(setFfmpeg).catch(() => {});
+          })
+          .catch((e) => setToast(typeof e === "string" ? e : "设置失败"));
+      })
+      .catch(() => {});
+  };
+  const clearFfmpegDir = () => {
+    invoke("set_ffmpeg_dir", { path: null })
+      .then(() => {
+        setFfmpegCustom(null);
+        invoke<FfmpegStatus>("check_ffmpeg").then(setFfmpeg).catch(() => {});
+      })
+      .catch((e) => setToast(typeof e === "string" ? e : "清除失败"));
+  };
 
   // 队列
   const [queue, setQueue] = useState<QueueItem[]>([]);
@@ -1171,6 +1215,21 @@ export default function App() {
                 </div>
               </>
             )}
+
+            {/** 自定义 ffmpeg 目录：不想把二进制塞进程序目录时，可指向任意位置的 ffmpeg 文件夹 */}
+            <div style={{ fontSize: 12, fontWeight: 700, color: "#334155", margin: "14px 0 6px" }}>自定义 ffmpeg 目录（可选）</div>
+            <div style={{ fontSize: 11, color: "#64748b", lineHeight: 1.5, marginBottom: 6 }}>
+              不想放进程序目录时，在此指定任意位置的 ffmpeg 文件夹（需含 ffmpeg.exe / ffprobe.exe）。设置后优先于默认查找。
+            </div>
+            <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 6, padding: "8px 10px", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 11, color: ffmpegCustom ? "#0f172a" : "#94a3b8", fontFamily: "ui-monospace, monospace", flex: 1, minWidth: 0, wordBreak: "break-all" }}>
+                {ffmpegCustom ? ffmpegCustom : "（未设置，使用默认查找）"}
+              </span>
+              <button onClick={pickFfmpegDir} style={{ ...tbBtn, fontSize: 11, padding: "3px 8px" }}>浏览…</button>
+              {ffmpegCustom && (
+                <button onClick={clearFfmpegDir} style={{ ...tbBtn, fontSize: 11, padding: "3px 8px" }}>清除</button>
+              )}
+            </div>
 
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16 }}>
               <button onClick={() => setFfmpegOpen(false)} style={{ ...tbBtn, background: "#2563eb", color: "#fff", borderColor: "#2563eb" }}>

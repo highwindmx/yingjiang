@@ -87,6 +87,12 @@ struct FfmpegRootDir {
     exists: bool,
 }
 
+/// 用户设置：目前只有自定义 ffmpeg 目录（null = 用默认候选目录查找）。
+#[derive(Serialize, Deserialize, Default, Clone)]
+struct AppSettings {
+    ffmpeg_dir: Option<String>,
+}
+
 /// 作业注册表：job_id -> 子进程句柄（用于取消）。
 struct JobRegistry(std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<std::process::Child>>>>);
 
@@ -130,8 +136,48 @@ fn ensure_ffmpeg_dirs(app: &tauri::AppHandle) {
     }
 }
 
+/// 配置根目录：<root>/config（便携：exe 同级；不可写则回退系统用户配置目录）。
+fn config_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if let Some(res) = app.path().resource_dir().ok() {
+        let candidate = res.join("config");
+        if std::fs::create_dir_all(&candidate).is_ok() {
+            let probe = candidate.join(".writable_test");
+            if std::fs::write(&probe, b"").is_ok() {
+                let _ = std::fs::remove_file(&probe);
+                return Ok(candidate);
+            }
+        }
+    }
+    let base = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| e.to_string())?
+        .join("config");
+    std::fs::create_dir_all(&base).map_err(|e| format!("创建配置目录失败: {e}"))?;
+    Ok(base)
+}
+
+fn settings_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(config_root(app)?.join("settings.json"))
+}
+
+fn read_settings(app: &tauri::AppHandle) -> Option<AppSettings> {
+    let f = settings_file(app).ok()?;
+    let s = std::fs::read_to_string(&f).ok()?;
+    serde_json::from_str(&s).ok()
+}
+
 /// 解析 ffmpeg 二进制所在目录（按顺序查找，命中即返回）。
+/// 优先级：① 用户在设置里指定的自定义目录（若该目录下确有 ffmpeg）→ ② 默认候选目录顺序查找。
 fn bin_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    if let Some(s) = read_settings(app) {
+        if let Some(custom) = s.ffmpeg_dir {
+            let p = PathBuf::from(custom);
+            if p.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }).exists() {
+                return Some(p);
+            }
+        }
+    }
     ffmpeg_candidate_dirs(app)
         .into_iter()
         .find(|p| p.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }).exists())
@@ -229,6 +275,50 @@ fn open_folder(path: String) -> Result<(), String> {
 fn open_presets_folder(app: tauri::AppHandle) -> Result<(), String> {
     let dir = presets_dir(&app)?;
     open_folder(dir.to_string_lossy().into_owned())
+}
+
+/// 读取用户设置（自定义 ffmpeg 目录等）。无文件时返回默认值（ffmpeg_dir = null，走默认查找）。
+#[tauri::command]
+fn get_settings(app: tauri::AppHandle) -> AppSettings {
+    read_settings(&app).unwrap_or_default()
+}
+
+/// 设置/清除自定义 ffmpeg 目录。传 null 表示恢复默认查找逻辑。
+/// 会校验目录存在且内含 ffmpeg 可执行文件，校验失败返回错误（前端据此提示）。
+#[tauri::command]
+fn set_ffmpeg_dir(app: tauri::AppHandle, path: Option<String>) -> Result<(), String> {
+    if let Some(p) = &path {
+        let p = p.trim();
+        if p.is_empty() {
+            return Err("路径不能为空".into());
+        }
+        let pb = PathBuf::from(p);
+        if !pb.is_dir() {
+            return Err("目录不存在".into());
+        }
+        let bin = pb.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
+        if !bin.exists() {
+            return Err("该目录下未找到 ffmpeg 可执行文件".into());
+        }
+    }
+    let mut s = read_settings(&app).unwrap_or_default();
+    s.ffmpeg_dir = path;
+    let f = settings_file(&app)?;
+    if let Some(parent) = f.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&f, serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 打开系统文件夹选择器，返回选中目录路径（取消则返回 null）。用于设置自定义 ffmpeg 目录。
+#[tauri::command]
+fn pick_folder(app: tauri::AppHandle) -> Option<String> {
+    app.dialog()
+        .file()
+        .blocking_pick_folder()
+        .map(|p| p.to_string())
 }
 
 /// 启动一条图作业（异步、非阻塞）：spawn 子进程后立刻返回，
@@ -1054,7 +1144,10 @@ fn main() {
             save_custom_node,
             delete_custom_node,
             open_url,
-            open_presets_folder
+            open_presets_folder,
+            get_settings,
+            set_ffmpeg_dir,
+            pick_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
