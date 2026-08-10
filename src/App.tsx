@@ -191,6 +191,14 @@ export default function App() {
     };
   }, []);
 
+  // 禁用主界面网页默认右键菜单（HTML 网页菜单 + WebView2 原生菜单均被拦截）。
+  // 不影响自定义右键功能（如连线右键菜单 onEdgeContextMenu 自带 preventDefault 并自渲染）。
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+    document.addEventListener("contextmenu", onContextMenu);
+    return () => document.removeEventListener("contextmenu", onContextMenu);
+  }, []);
+
   const flash = useCallback((m: string) => {
     setToast(m);
     window.setTimeout(() => setToast((cur) => (cur === m ? "" : cur)), 3200);
