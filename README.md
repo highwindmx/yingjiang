@@ -128,4 +128,6 @@ cargo build --release  # 产出 src-tauri/target/release/yingjiang.exe
 
 ## 📜 许可证
 
-[MIT](./LICENSE) © 2026 highwindmx
+本项目基于 [GNU General Public License v3.0](LICENSE) 开源，版权 © 2026 highwindmx。
+
+你可以自由使用、修改和分发本项目的代码，但任何衍生作品必须以相同的 GPL-3.0 许可证发布。
